@@ -1,0 +1,37 @@
+Terminal 1: /home/aryan/landing_final/run_sim.sh
+  (wrapper sets the NVIDIA env vars -- without them the sim renders on the
+   Intel iGPU in software and drops to ~0.27 real-time factor)
+  Custom spawn pose:  ./run_sim.sh "0,2,0.5,0,0,-1.5708"
+
+Terminal 2: source /opt/ros/humble/setup.bash
+  Landing work:  python3 /home/aryan/landing_final/gz_ros_bridge.py --sensors down,imu,lidar
+  VIO work:      python3 /home/aryan/landing_final/gz_ros_bridge.py --sensors stereo
+  Everything:    python3 /home/aryan/landing_final/gz_ros_bridge.py
+  (bridging all three cameras at once halves the real-time factor; use the
+   subset the current task needs)
+
+Terminal 3: ros2 launch /home/aryan/landing_final/launch/stereo_vio.launch.py
+
+Terminal 4: source /opt/ros/humble/setup.bash && source /home/aryan/px4_ros_ws/install/setup.bash && python3 /home/aryan/landing_final/vio_to_px4.py
+
+--- ROS topics published by the bridge ---
+  /drone/stereo/left/image_raw   + /drone/stereo/left/camera_info
+  /drone/stereo/right/image_raw  + /drone/stereo/right/camera_info   (Tx baseline patched in)
+  /drone/down_camera/image_raw     C920-matched: 1280x720, VFOV 43.3 deg
+  /drone/imu
+  /drone/rangefinder               TFmini, 0.3-12 m; out-of-range reported as +/-inf
+
+--- moving platform control (rulebook modes) ---
+  stationary (mode 1):
+    gz topic -t /model/landing_platform/joint/stroke_joint/cmd_vel -m gz.msgs.Double -p "data: 0.0"
+  translating (modes 2/3), 0.1 m/s:
+    gz topic -t /model/landing_platform/joint/stroke_joint/cmd_vel -m gz.msgs.Double -p "data: 0.1"
+  horizontal vs 10 deg pitch: set the roll term in landing_platform's
+  base_link pose in landing_pad.sdf (0.17453 = 10 deg, 0 = horizontal)
+
+--- PX4 params for VIO (set in the PX4 shell, then `param save`) ---
+  param set EKF2_EV_CTRL 15     # fuse vision pos + vel + yaw
+  param set EKF2_GPS_CTRL 0     # no GPS indoors
+  param set EKF2_HGT_REF 0      # baro as height ref; do NOT use range (2) --
+                                # the pad stepping in/out of the beam makes
+                                # EKF2's terrain estimate jump
