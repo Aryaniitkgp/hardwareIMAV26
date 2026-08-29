@@ -1,0 +1,79 @@
+%YAML:1.0
+#--------------------------------------------------------------------------------------------
+# ORB-SLAM3 stereo config for PX4 SITL x500_dual_cam (Gazebo Harmonic)
+#
+# Values are NOT hand-guessed: fx/fy/cx/cy were read live off
+# /drone/stereo/{left,right}/camera_info while the sim was running.
+# Gazebo renders a pinhole camera with zero distortion, so the pair is
+# already perfectly rectified -> all k/p distortion terms are 0.
+#--------------------------------------------------------------------------------------------
+File.version: "1.0"
+
+Camera.type: "PinHole"
+
+# horizontal_fov 1.74 rad over 640 px -> fx = (640/2)/tan(1.74/2) = 269.9682
+Camera1.fx: 269.9682
+Camera1.fy: 269.9682
+Camera1.cx: 320.0
+Camera1.cy: 240.0
+Camera1.k1: 0.0
+Camera1.k2: 0.0
+Camera1.p1: 0.0
+Camera1.p2: 0.0
+
+Camera2.fx: 269.9682
+Camera2.fy: 269.9682
+Camera2.cx: 320.0
+Camera2.cy: 240.0
+Camera2.k1: 0.0
+Camera2.k2: 0.0
+Camera2.p1: 0.0
+Camera2.p2: 0.0
+
+Camera.width: 640
+Camera.height: 480
+Camera.fps: 30
+Camera.RGB: 1        # bridge publishes rgb8, not bgr8
+
+# Baseline from model.sdf: left link y=+0.0675, right link y=-0.0075 -> b=0.075 m
+# Stereo.b is the baseline in metres; bf = fx * b = 269.9682 * 0.075 = 20.2476
+Stereo.b: 0.075
+Stereo.ThDepth: 40.0
+Camera.bf: 20.2476
+
+# Right-to-left transform. The pair is already rectified, so this is a pure
+# translation of -b along the camera x axis.
+Stereo.T_c1_c2: !!opencv-matrix
+  rows: 4
+  cols: 4
+  dt: f
+  data: [1.0, 0.0, 0.0, 0.075,
+         0.0, 1.0, 0.0, 0.0,
+         0.0, 0.0, 1.0, 0.0,
+         0.0, 0.0, 0.0, 1.0]
+
+#--------------------------------------------------------------------------------------------
+# ORB parameters
+#--------------------------------------------------------------------------------------------
+ORBextractor.nFeatures: 1200
+ORBextractor.scaleFactor: 1.2
+ORBextractor.nLevels: 8
+# Gazebo's default world is low-texture (flat ground plane + sky). If tracking
+# keeps dying, lower iniThFAST/minThFAST before touching anything else, and fly
+# somewhere with structure (baylands.sdf / forest.sdf) rather than default.sdf.
+ORBextractor.iniThFAST: 20
+ORBextractor.minThFAST: 7
+
+#--------------------------------------------------------------------------------------------
+# Viewer
+#--------------------------------------------------------------------------------------------
+Viewer.KeyFrameSize: 0.05
+Viewer.KeyFrameLineWidth: 1.0
+Viewer.GraphLineWidth: 0.9
+Viewer.PointSize: 2.0
+Viewer.CameraSize: 0.08
+Viewer.CameraLineWidth: 3.0
+Viewer.ViewpointX: 0.0
+Viewer.ViewpointY: -0.7
+Viewer.ViewpointZ: -3.5
+Viewer.ViewpointF: 500.0
