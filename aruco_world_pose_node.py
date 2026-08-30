@@ -64,6 +64,7 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import (DurabilityPolicy, HistoryPolicy, QoSProfile,
                        ReliabilityPolicy)
+from nav_msgs.msg import Odometry
 from sensor_msgs.msg import CameraInfo, Image
 
 import px4_topics
@@ -461,6 +462,18 @@ CSV_FIELDS = [
     "drone_roll_deg", "drone_pitch_deg", "drone_yaw_deg",
     # marker in the camera optical frame (range diagnostics)
     "cam_x", "cam_y", "cam_z", "range_m",
+    # --- simulator ground truth (blank unless --groundtruth-topic delivers) ---
+    # Same chain, same instant, but built on the SIMULATOR's body pose instead
+    # of the EKF's. On a GNSS-denied airframe the EKF dead-reckons on optical
+    # flow and drifts metres, which lands in marker_* and reads exactly like a
+    # transform bug. These columns are the drift-free reference to regress
+    # against; the analysis prefers them when present.
+    "gt_dt_pose_image",
+    "gt_marker_x", "gt_marker_y", "gt_marker_z",
+    "gt_marker_roll_deg", "gt_marker_pitch_deg", "gt_marker_yaw_deg",
+    "gt_drone_x", "gt_drone_y", "gt_drone_z",
+    "gt_drone_roll_deg", "gt_drone_pitch_deg", "gt_drone_yaw_deg",
+    "gt_range_m",
     # raw pixel corners, in detector order
     "c0x", "c0y", "c1x", "c1y", "c2x", "c2y", "c3x", "c3y",
 ]
@@ -575,6 +588,28 @@ class ArucoWorldPoseNode(Node):
         self.create_subscription(VehicleLocalPosition, pos_topic,
                                  self.on_local_position, px4_qos)
 
+        # --- simulator ground truth -------------------------------------
+        # Gazebo's OdometryPublisher is already ENU/FLU, so nothing here goes
+        # through px4_pose_to_enu_flu(): that stays the one and only NED->ENU
+        # boundary. Kept in its own buffer so a missing/late truth stream can
+        # never disturb the primary estimate path.
+        self.gt_buf = PoseBuffer()
+        self._gt_body_offset = np.array(args.gt_body_offset, dtype=float)
+        self._n_gt = 0
+        self._n_gt_paired = 0
+        if args.groundtruth_topic:
+            gt_qos = QoSProfile(reliability=ReliabilityPolicy.RELIABLE,
+                                history=HistoryPolicy.KEEP_LAST, depth=10)
+            self.create_subscription(Odometry, args.groundtruth_topic,
+                                     self.on_groundtruth, gt_qos)
+            self.get_logger().info("ground-truth pose from %s (reference for "
+                                   "the drift regression)" % args.groundtruth_topic)
+        else:
+            self.get_logger().warn(
+                "no ground-truth topic: the drift regression will fall back to "
+                "the EKF pose, which on this airframe drifts and can read as a "
+                "transform bug")
+
         self.create_timer(5.0, self.on_stats)
         self.get_logger().info("logging to %s" % os.path.abspath(args.csv))
 
@@ -661,6 +696,36 @@ class ArucoWorldPoseNode(Node):
         ts = (msg.timestamp_sample or msg.timestamp) * 1e-6
         self.pose_buf.add(ts, T)
         self._last_pose_stamp = (ts, time.time())
+
+    def on_groundtruth(self, msg):
+        """Simulator truth. Already ENU/FLU -- no frame conversion here.
+
+        Gazebo's OdometryPublisher reports the COMPOSED MODEL ORIGIN, and for
+        this airframe that is not base_link: x500_base carries
+        `<pose>0 0 .25</pose>` and is pulled in with merge='true', so base_link
+        sits 0.25 m above the model frame. Every other frame here (camera
+        extrinsics, lidar, flow) is referenced to base_link, so the raw stream
+        is a quarter-metre low. Left uncorrected that shows up twice: as a
+        constant z error, and -- because the lever swings with the airframe --
+        as a *false* roll/pitch correlation that the drift test reports as
+        "rotation part of T_body_cam is wrong". Measured against the SDF marker
+        and the solvePnP range on two independent flights: -0.253 and -0.256 m.
+        The plugin ignores <robot_base_frame>, so the correction is applied here.
+        """
+        self._n_gt += 1
+        p = msg.pose.pose.position
+        q = msg.pose.pose.orientation
+        pos = (p.x, p.y, p.z)
+        quat = (q.x, q.y, q.z, q.w)
+        if not (all(math.isfinite(v) for v in pos)
+                and all(math.isfinite(v) for v in quat)):
+            return
+        # quat_wxyz_to_matrix takes (w,x,y,z); ROS carries (x,y,z,w).
+        R = quat_wxyz_to_matrix((q.w, q.x, q.y, q.z))
+        # Body-frame offset, so it rotates with the airframe.
+        T = make_tf(R, np.array(pos) + R @ self._gt_body_offset)
+        ts = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        self.gt_buf.add(ts, T)
 
     # -- image -------------------------------------------------------------
     def on_image(self, msg):
@@ -798,6 +863,41 @@ class ArucoWorldPoseNode(Node):
             "cam_z": "%.6f" % cam[2],
             "range_m": "%.6f" % float(np.linalg.norm(cam)),
         }
+        # --- same chain, simulator body pose ---------------------------
+        # gz odometry and the gz image header share the sim-time epoch, so this
+        # lookup needs NO clock offset -- unlike the PX4 one above.
+        gt_keys = ("gt_dt_pose_image", "gt_marker_x", "gt_marker_y", "gt_marker_z",
+                   "gt_marker_roll_deg", "gt_marker_pitch_deg", "gt_marker_yaw_deg",
+                   "gt_drone_x", "gt_drone_y", "gt_drone_z", "gt_drone_roll_deg",
+                   "gt_drone_pitch_deg", "gt_drone_yaw_deg", "gt_range_m")
+        gt_found = self.gt_buf.lookup(t_image) if len(self.gt_buf) else None
+        if gt_found is not None and abs(gt_found[2]) <= self.args.max_pose_dt:
+            T_world_body_gt, _, gt_dt = gt_found
+            T_world_marker_gt = (T_world_body_gt @ self.T_body_optical
+                                 @ T_optical_marker)
+            gp = T_world_marker_gt[:3, 3]
+            gmr, gmp, gmy = matrix_to_rpy(T_world_marker_gt[:3, :3])
+            gdp = T_world_body_gt[:3, 3]
+            gdr, gdpi, gdy = matrix_to_rpy(T_world_body_gt[:3, :3])
+            row.update({
+                "gt_dt_pose_image": "%.6f" % gt_dt,
+                "gt_marker_x": "%.6f" % gp[0], "gt_marker_y": "%.6f" % gp[1],
+                "gt_marker_z": "%.6f" % gp[2],
+                "gt_marker_roll_deg": "%.4f" % math.degrees(gmr),
+                "gt_marker_pitch_deg": "%.4f" % math.degrees(gmp),
+                "gt_marker_yaw_deg": "%.4f" % math.degrees(gmy),
+                "gt_drone_x": "%.6f" % gdp[0], "gt_drone_y": "%.6f" % gdp[1],
+                "gt_drone_z": "%.6f" % gdp[2],
+                "gt_drone_roll_deg": "%.4f" % math.degrees(gdr),
+                "gt_drone_pitch_deg": "%.4f" % math.degrees(gdpi),
+                "gt_drone_yaw_deg": "%.4f" % math.degrees(gdy),
+                "gt_range_m": "%.6f" % float(np.linalg.norm(cam)),
+            })
+            self._n_gt_paired += 1
+        else:
+            for k in gt_keys:
+                row[k] = ""
+
         if self.args.gz_spawn_pose is not None:
             sx, sy, sz = self.args.gz_spawn_pose
             row["marker_gz_x"] = "%.6f" % (mp[0] + sx)
@@ -835,11 +935,14 @@ class ArucoWorldPoseNode(Node):
         self.get_logger().info(
             "frames=%d det=%d stale_pose_drops=%d no_pose=%d pnp_fb=%d "
             "pnp_fail=%d | pose_buf=%d (~%.1f Hz) | rx: odom=%.1f Hz "
-            "locpos=%.1f Hz | rejects: no_att=%d invalid=%d"
+            "locpos=%.1f Hz gt=%.1f Hz | rejects: no_att=%d invalid=%d "
+            "| gt_paired=%d/%d"
             % (self._n_frames, self._n_det, self._n_stale, self._n_nopose,
                self._n_pnp_fallback, self._n_pnp_fail, len(self.pose_buf),
                pose_hz, self._n_odom / tot, self._n_locpos / tot,
-               self._n_reject_noatt, self._n_reject_invalid))
+               self._n_gt / tot,
+               self._n_reject_noatt, self._n_reject_invalid,
+               self._n_gt_paired, self._n_det))
         if self.clock.ready:
             self.get_logger().info(
                 "clock offset px4-image = %+.4f s (spread %.4f s)"
@@ -924,6 +1027,16 @@ def parse_args(argv):
     p.add_argument("--odometry-topic", default=None,
                    help="override; default auto-detects "
                         "/fmu/out/vehicle_odometry[_vN]")
+    p.add_argument("--groundtruth-topic", default="/drone/ground_truth/odom",
+                   help="simulator ground-truth odometry (nav_msgs/Odometry, "
+                        "ENU/FLU, from fast_camera_bridge.py). Drift-free "
+                        "reference for the drift regression. Pass '' to disable.")
+    p.add_argument("--gt-body-offset", type=float, nargs=3,
+                   default=[0.0, 0.0, 0.25],
+                   help="body-frame offset from the pose the ground-truth "
+                        "publisher reports (the composed MODEL origin) to "
+                        "base_link. Default 0 0 0.25 is x500_base's own "
+                        "<pose> tag. Pass 0 0 0 for a model without it.")
     p.add_argument("--min-pose-hz", type=float, default=10.0,
                    help="error loudly if the pose stream is slower than this")
     return p.parse_args(argv)

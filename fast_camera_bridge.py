@@ -24,9 +24,11 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy, DurabilityPolicy
 from sensor_msgs.msg import Image, CameraInfo
+from nav_msgs.msg import Odometry
 from gz.transport13 import Node as GzNode
 from gz.msgs10.image_pb2 import Image as GzImage, PixelFormatType
 from gz.msgs10.camera_info_pb2 import CameraInfo as GzCameraInfo
+from gz.msgs10.odometry_pb2 import Odometry as GzOdometry
 import array
 
 PIXEL_FORMAT = {
@@ -49,6 +51,17 @@ CAMERA_INFO = {
     '/drone/stereo/left/camera_info':  ('/drone/camera/left/camera_info',  'stereo_left_link'),
     '/drone/stereo/right/camera_info': ('/drone/camera/right/camera_info', 'stereo_right_link'),
     '/drone/camera_info':              ('/drone/camera/down/camera_info',  'down_camera_link'),
+}
+
+# Simulator ground truth, straight from the model's OdometryPublisher plugin.
+# This airframe has no GNSS and dead-reckons on optical flow, so its own
+# estimate drifts metres over a flight; anything that wants to SCORE that
+# drift needs a reference that does not drift.  Gazebo publishes ENU/FLU
+# already, so this path performs no NED conversion -- the single NED->ENU
+# boundary in aruco_world_pose_node.py stays the only one.
+# Output of the simulator only; never route it back into control.
+ODOMETRY = {
+    '/model/x500_dual_cam_0/odometry': ('/drone/ground_truth/odom', 'gz_world'),
 }
 
 
@@ -80,6 +93,41 @@ class FastCameraBridge(Node):
             self.gz.subscribe(GzCameraInfo, gz_topic,
                               (lambda m, t=gz_topic: self._on_info(m, t)))
             self.get_logger().info(f'info   {gz_topic} -> {ros_topic}')
+
+        # Ground truth is low-rate and must not be dropped, but it is still a
+        # live stream: RELIABLE + KEEP_LAST(depth 10) rather than the images'
+        # BEST_EFFORT, so a momentarily busy subscriber does not lose samples.
+        odom_qos = QoSProfile(reliability=ReliabilityPolicy.RELIABLE,
+                              history=HistoryPolicy.KEEP_LAST, depth=10)
+        self.odom_pubs = {}
+        for gz_topic, (ros_topic, frame) in ODOMETRY.items():
+            self.odom_pubs[gz_topic] = (
+                self.create_publisher(Odometry, ros_topic, odom_qos), frame)
+            self.gz.subscribe(GzOdometry, gz_topic,
+                              (lambda m, t=gz_topic: self._on_odom(m, t)))
+            self.get_logger().info(f'odom   {gz_topic} -> {ros_topic}')
+
+    def _on_odom(self, gz_odom, gz_topic):
+        pub, frame = self.odom_pubs[gz_topic]
+        msg = Odometry()
+        # Gazebo sim time, same epoch as the image stamps, so the consumer can
+        # pair truth with a frame using the clock offset it already estimates.
+        msg.header.stamp.sec = gz_odom.header.stamp.sec
+        msg.header.stamp.nanosec = gz_odom.header.stamp.nsec
+        msg.header.frame_id = frame
+        msg.child_frame_id = 'base_link'
+        p, q = gz_odom.pose.position, gz_odom.pose.orientation
+        msg.pose.pose.position.x = p.x
+        msg.pose.pose.position.y = p.y
+        msg.pose.pose.position.z = p.z
+        msg.pose.pose.orientation.x = q.x
+        msg.pose.pose.orientation.y = q.y
+        msg.pose.pose.orientation.z = q.z
+        msg.pose.pose.orientation.w = q.w
+        tl, ta = gz_odom.twist.linear, gz_odom.twist.angular
+        msg.twist.twist.linear.x, msg.twist.twist.linear.y, msg.twist.twist.linear.z = tl.x, tl.y, tl.z
+        msg.twist.twist.angular.x, msg.twist.twist.angular.y, msg.twist.twist.angular.z = ta.x, ta.y, ta.z
+        pub.publish(msg)
 
     def _on_image(self, gz_img, gz_topic):
         pub, frame = self.img_pubs[gz_topic]

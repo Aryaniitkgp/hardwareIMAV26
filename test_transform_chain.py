@@ -24,8 +24,12 @@ from aruco_world_pose_node import (  # noqa: E402
     matrix_to_rpy, px4_pose_to_enu_flu, quat_wxyz_to_matrix, rpy_to_matrix,
     solve_marker_pose)
 
-TEXTURE = ("/home/aryan/PX4-Autopilot/Tools/simulation/gz/worlds/"
-           "materials/textures/aruco_marker_0.jpg")
+# Resolve the marker texture from the environment rather than hardcoding a
+# developer's home directory: $ARUCO_TEXTURE wins, then $PX4_DIR, then the
+# usual clone location. Keeps the test runnable on any machine.
+_TEX_REL = "Tools/simulation/gz/worlds/materials/textures/aruco_marker_0.jpg"
+TEXTURE = os.environ.get("ARUCO_TEXTURE") or os.path.join(
+    os.environ.get("PX4_DIR", os.path.expanduser("~/PX4-Autopilot")), _TEX_REL)
 W, H = 1280, 720
 FAIL = []
 

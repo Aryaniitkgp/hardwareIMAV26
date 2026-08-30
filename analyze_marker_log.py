@@ -71,6 +71,13 @@ def main():
     ap.add_argument("csv")
     ap.add_argument("--marker-id", type=int, default=0)
     ap.add_argument("--out", default="marker_validation.png")
+    ap.add_argument("--pose-ref", choices=("auto", "groundtruth", "ekf"),
+                    default="auto",
+                    help="body pose the world transform is built on. 'auto' "
+                         "(default) uses simulator ground truth when the gt_* "
+                         "columns are populated, else the EKF. On a GNSS-denied "
+                         "airframe the EKF dead-reckons and its drift lands in "
+                         "marker_*, which reads as a transform bug.")
     ap.add_argument("--corr-thresh", type=float, default=0.4,
                     help="|Pearson r| above which a trend is called out")
     ap.add_argument("--span-thresh", type=float, default=0.02,
@@ -101,6 +108,55 @@ def main():
     t = df["t_image"].to_numpy()
     t = t - t[0]
 
+    # --- choose the body-pose reference ------------------------------------
+    # The whole point of the drift test is "does the marker move when the drone
+    # moves". That question is only meaningful if the drone pose is right. A
+    # flow-only EKF drifts metres per flight, and every centimetre of that drift
+    # is added straight onto marker_* -- so regressing against it measures the
+    # estimator, not the transform chain.
+    GT_MAP = {"marker_x": "gt_marker_x", "marker_y": "gt_marker_y",
+              "marker_z": "gt_marker_z", "drone_x": "gt_drone_x",
+              "drone_y": "gt_drone_y", "drone_z": "gt_drone_z",
+              "drone_roll_deg": "gt_drone_roll_deg",
+              "drone_pitch_deg": "gt_drone_pitch_deg",
+              "drone_yaw_deg": "gt_drone_yaw_deg", "range_m": "gt_range_m"}
+    have_gt = all(c in df.columns for c in GT_MAP.values())
+    if have_gt:
+        gt_ok = df[list(GT_MAP.values())].notna().all(axis=1)
+        n_gt = int(gt_ok.sum())
+    else:
+        gt_ok, n_gt = None, 0
+
+    use_gt = (args.pose_ref == "groundtruth"
+              or (args.pose_ref == "auto" and n_gt >= max(20, 0.5 * len(df))))
+    if args.pose_ref == "groundtruth" and n_gt == 0:
+        sys.exit("--pose-ref groundtruth but no gt_* rows are populated. Run "
+                 "the logger with --groundtruth-topic and make sure "
+                 "fast_camera_bridge.py is bridging /drone/ground_truth/odom.")
+
+    pose_ref_note = ""
+    if use_gt:
+        drift = None
+        if n_gt:
+            d = df[gt_ok]
+            drift = float(np.hypot(
+                (d.marker_x - d.gt_marker_x).to_numpy(),
+                (d.marker_y - d.gt_marker_y).to_numpy()).max())
+        df = df[gt_ok].copy().reset_index(drop=True)
+        for canon, gtcol in GT_MAP.items():
+            df[canon] = df[gtcol]
+        t = df["t_image"].to_numpy(); t = t - t[0]
+        pose_ref_note = ("SIMULATOR GROUND TRUTH (%d rows)%s" %
+                         (n_gt, "" if drift is None else
+                          "  |  peak EKF-vs-truth horizontal disagreement in "
+                          "the marker estimate: %.2f m" % drift))
+    else:
+        pose_ref_note = ("EKF (%s)" %
+                         ("no ground-truth columns in this log -- a drifting "
+                          "estimate will read as a transform bug"
+                          if n_gt == 0 else
+                          "ground truth present but only %d rows" % n_gt))
+
     P = df[["marker_x", "marker_y", "marker_z"]].to_numpy()
     mean, std = P.mean(axis=0), P.std(axis=0)
     # "Error" for a static marker = deviation from the run's own mean.  Using
@@ -112,6 +168,7 @@ def main():
     print("ArUco -> world validation   %s   marker id %d"
           % (args.csv, args.marker_id))
     print("=" * 74)
+    print("pose reference  : %s" % pose_ref_note)
     print("detections      : %d over %.1f s (%.1f Hz)"
           % (len(df), t[-1] if len(t) > 1 else 0.0,
              len(df) / t[-1] if len(t) > 1 and t[-1] > 0 else 0.0))
@@ -182,17 +239,32 @@ def main():
         else:
             print("  OK -- consistent with a marker lying flat on the ground.")
 
-    if df.get("marker_gz_x") is not None and df.marker_gz_x.notna().any():
-        G = df[["marker_gz_x", "marker_gz_y", "marker_gz_z"]].to_numpy()
-        gm = np.nanmean(G, axis=0)
+    # Ground truth is published in Gazebo world coordinates already, so the
+    # marker built on it needs NO spawn-pose shift -- applying one would double
+    # count. Only the EKF path, whose origin is the (unobservable) EKF init
+    # point, needs marker_gz_* from --gz-spawn-pose.
+    gm = None
+    if use_gt:
+        gm = P.mean(axis=0)
+        origin_note = ("ground truth is absolute Gazebo world, so this needs no "
+                       "spawn-pose\n      assumption and no EKF origin: it is a "
+                       "direct check of the chain.")
+    elif df.get("marker_gz_x") is not None and df.marker_gz_x.notna().any():
+        gm = np.nanmean(df[["marker_gz_x", "marker_gz_y", "marker_gz_z"]].to_numpy(),
+                        axis=0)
+        origin_note = ("this offset also absorbs any error in the assumed spawn "
+                       "pose and\n      in PX4's EKF origin, so judge DRIFT "
+                       "first and absolute offset second.")
+    if gm is not None:
         print("\n--- absolute check against the SDF (Gazebo world) ---")
         print("estimated   [m]  %10.4f %10.4f %10.4f" % tuple(gm))
         print("SDF truth   [m]  %10.4f %10.4f %10.4f" % tuple(GT_MARKER_GZ))
         print("offset      [m]  %10.4f %10.4f %10.4f   (|.| = %.4f)"
               % (*(gm - GT_MARKER_GZ), np.linalg.norm(gm - GT_MARKER_GZ)))
-        print("note: this offset also absorbs any error in the assumed spawn "
-              "pose and\n      in PX4's EKF origin, so judge DRIFT first and "
-              "absolute offset second.")
+        if use_gt:
+            print("horizontal  [m]  %10.4f          (x/y only -- see note)"
+                  % float(np.hypot(*(gm - GT_MARKER_GZ)[:2])))
+        print("note: %s" % origin_note)
 
     # ---------------- data quality gate --------------------------------------
     # Trend analysis is only meaningful if each detection was paired with a

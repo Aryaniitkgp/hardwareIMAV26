@@ -63,6 +63,38 @@ class Waypoint:
                    math.degrees(self.yaw), self.dwell))
 
 
+def interleave_heights(heights):
+    """Order the height legs so height is NOT a proxy for elapsed time.
+
+    Flown in ascending order, height and time are almost perfectly correlated
+    (measured r = +0.92, and slant range r = +0.95). Any slow drift in the pose
+    estimate then lands in the report as a *height* trend, and the analysis
+    cannot tell "marker size / intrinsics scale error" from "the estimate
+    wandered" -- they have identical signatures under a monotonic climb.
+
+    Fix: visit the heights out of order and revisit them, so each height is
+    sampled both early and late. The sequence is a palindrome (lo, hi, mid, ...,
+    mid, hi, lo), which drives the linear correlation between height and time to
+    ~0 by symmetry while keeping the climb count sane.
+    """
+    hs = sorted(heights)
+    if len(hs) < 2:
+        return list(hs)
+    # lo, hi, mid... alternating from the outside in, then mirrored back.
+    forward, lo, hi = [], 0, len(hs) - 1
+    while lo <= hi:
+        forward.append(hs[lo])
+        if lo != hi:
+            forward.append(hs[hi])
+        lo, hi = lo + 1, hi - 1
+    return forward + forward[-2::-1]
+
+
+def order_heights(args):
+    return (interleave_heights(args.heights)
+            if args.height_order == "interleaved" else list(args.heights))
+
+
 def build_plan(heights, box_frac, yaw_sweep, dwell, dash_dwell):
     """Waypoints centred on the marker (the PX4 local origin == spawn point,
     which in imav2026_scaled is directly above the marker)."""
@@ -115,7 +147,7 @@ class BoxFlight(Node):
     def __init__(self, args):
         super().__init__("box_flight")
         self.args = args
-        self.plan = build_plan(args.heights, args.box_frac, args.yaw_sweep,
+        self.plan = build_plan(order_heights(args), args.box_frac, args.yaw_sweep,
                                args.dwell, args.dash_dwell)
 
         px4_qos = QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT,
@@ -319,6 +351,13 @@ def parse_args(argv):
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--heights", type=float, nargs="+", default=[3.0, 4.0, 5.0],
                    help="hover heights in metres above the spawn point")
+    p.add_argument("--height-order", choices=("interleaved", "as-given"),
+                   default="interleaved",
+                   help="'interleaved' (default) revisits each height early and "
+                        "late so height stops being a proxy for elapsed time -- "
+                        "without it a drifting estimate is indistinguishable "
+                        "from a marker-size/intrinsics scale error. "
+                        "'as-given' flies --heights in order (the old behaviour).")
     p.add_argument("--box-frac", type=float, default=0.25,
                    help="box half-width as a fraction of height; keeps the "
                         "marker inside the 43.3 deg vertical FOV")
@@ -344,7 +383,7 @@ def parse_args(argv):
 def main():
     args = parse_args(rclpy.utilities.remove_ros_args(sys.argv)[1:])
     if args.dry_run:
-        plan = build_plan(args.heights, args.box_frac, args.yaw_sweep,
+        plan = build_plan(order_heights(args), args.box_frac, args.yaw_sweep,
                           args.dwell, args.dash_dwell)
         est = sum(w.dwell for w in plan) + 2.5 * len(plan)
         print("%d waypoints, rough estimate %.0f s (%.1f min)\n"
@@ -356,7 +395,7 @@ def main():
         half = 0.733333 / 2
         print("\nvisibility check (vfov %.2f deg, marker %.3f m):" %
               (math.degrees(vfov), 0.733333))
-        for h in args.heights:
+        for h in sorted(set(order_heights(args))):
             r = args.box_frac * h
             need = (r + half) / math.tan(vfov / 2)
             print("  h=%.1f m  box half-width %.2f m  needs h > %.2f m  -> %s"
