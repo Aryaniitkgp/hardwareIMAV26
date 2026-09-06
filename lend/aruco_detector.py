@@ -45,7 +45,7 @@ class ArucoDetectorNode(Node):
         super().__init__('aruco_detector')
 
         self.declare_parameter('video_device', '/dev/video0')
-        self.declare_parameter('dictionary', 'DICT_4X4_50')
+        self.declare_parameter('dictionary', 'DICT_5X5_50')
         self.declare_parameter('width', 640)
         self.declare_parameter('height', 480)
         # The B910 delivers 15 fps at 640x480 on this hub in both YUYV and MJPG;

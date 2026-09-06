@@ -7,7 +7,7 @@ from launch_ros.actions import Node
 def generate_launch_description():
     args = [
         DeclareLaunchArgument('video_device', default_value='/dev/video0'),
-        DeclareLaunchArgument('dictionary', default_value='DICT_4X4_50'),
+        DeclareLaunchArgument('dictionary', default_value='DICT_5X5_50'),
         DeclareLaunchArgument('takeoff_altitude', default_value='2.0'),
         DeclareLaunchArgument('detect_timeout', default_value='30.0'),
     ]

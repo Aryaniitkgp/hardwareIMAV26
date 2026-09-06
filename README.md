@@ -88,7 +88,7 @@ Then flip the Offboard switch on the RC.
 | Param | Default | |
 |---|---|---|
 | `video_device` | `/dev/video0` | the B910 downward cam |
-| `dictionary` | `DICT_4X4_50` | **check this matches your printed markers** |
+| `dictionary` | `DICT_5X5_50` | marker is 5x5; bump to `DICT_5X5_100`/`_250`/`_1000` if its ID is ≥50 |
 | `width` / `height` | `640` / `480` | |
 | `fps` | `15.0` | the cam's real rate at 640x480 on this hub |
 | `fourcc` | `YUYV` | `MJPG` also works, but spams "corrupt JPEG data" |
@@ -97,8 +97,8 @@ Then flip the Offboard switch on the RC.
 
 ## Things to check before you fly
 
-- **Marker dictionary.** `DICT_4X4_50` is a guess. If your markers are 5x5/6x6, set
-  `dictionary` accordingly or nothing will ever be detected.
+- **Marker dictionary.** Set to `DICT_5X5_50`. If the marker's ID is ≥50, switch to
+  `DICT_5X5_100`/`_250`/`_1000` or it won't be found in the smaller dictionary.
 - **Camera device.** Only the B910 is plugged in right now, so it's `/dev/video0`
   (`/dev/video1` is its metadata node). Plugging the ZED in **will renumber these** — re-check
   with `ls /sys/class/video4linux/*/name | xargs -I{} sh -c 'echo {}; cat {}'` before a flight.
