@@ -14,11 +14,17 @@ flipping it back aborts the node's commanding immediately. The RC kill switch al
 | Jetson user@host | `ark-jetson-orin` @ `10.233.222.37` (check with `hostname -I`) |
 | ROS | Jazzy, `px4_msgs` 2.0.1 |
 | FCU link | uXRCE-DDS over `/dev/ttyTHS1` @ 921600 |
-| Mono cam (downward) | `/dev/video2` — 640x480 YUYV @ 30 fps |
-| ZED stereo | `/dev/video0`, `/dev/video1` — **not** the ArUco camera |
+| Mono cam (downward) | `/dev/v4l/by-id/usb-Generic_HD_camera-video-index0` — 640x480 YUYV @ 30 fps |
+| ZED stereo | `usb-Technologies__Inc._ZED-video-index0` — **not** the ArUco camera |
 | Workspace | `~/Downloads/cam` (build from here) |
 
-`/dev/video0` is the ZED, not the mono cam. Anything pointing at video0 for ArUco is wrong.
+**Do not use `/dev/videoN` numbers.** USB enumeration reorders them between boots — the ZED
+and the mono cam have already traded places once this session. Always use the `by-id` paths
+above; they are tied to device identity. Check the current mapping with:
+
+```bash
+ls -l /dev/v4l/by-id/
+```
 
 ---
 
@@ -27,8 +33,9 @@ flipping it back aborts the node's commanding immediately. The RC kill switch al
 | Node | What it does |
 |---|---|
 | `arm_test_node` | Ground test: arms, holds armed (default 10 s), disarms. **Props off.** |
-| `hover_node` | Takeoff → `hover_altitude` (1.5 m) → hold `hover_time` (40 s) → land. Holds position against optical flow; `/hover/cmd_vel` moves it. |
+| `hover_node` | Takeoff → `hover_altitude` (1.8 m) → hold `hover_time` (25 s) → return to the takeoff point → land. Holds position against optical flow; `/hover/cmd_vel` moves it. |
 | `aruco_pose_node` | Mono cam ArUco detect + `solvePnP` pose on `/aruco/pose`, detection-rate stats, MJPEG stream of the annotated feed. |
+| `aruco_bench_node` | **Handheld bench test.** Camera-only ArUco check with height/ID/pose logging. Runs without the FCU. Use this before flying. |
 | `aruco_detector` | Older/simpler: IDs only on `/aruco/ids`, no pose. |
 | `mission_node` | Full FSM: arm → takeoff → hover → detect ArUco → land. |
 
@@ -137,11 +144,12 @@ so `aruco_pose_node` prints its `FINAL:` detection summary for exactly that flig
 | Argument | Default | Notes |
 |---|---|---|
 | `marker_size` | `0.30` | **Set this.** Marker's black-square edge in metres; pose scales linearly with it |
-| `hover_altitude` | `1.5` | metres above the arming point |
-| `hover_time` | `40.0` | seconds to hold |
+| `hover_altitude` | `1.8` | metres above the arming point |
+| `hover_time` | `25.0` | seconds to hold |
+| `return_tolerance` | `0.15` | m; how close to the takeoff point before descending |
 | `start_agent` | `true` | `false` if an agent is already running |
 | `serial_device` | `/dev/ttyTHS1` | |
-| `video_device` | `/dev/video2` | the mono cam |
+| `video_device` | `by-id` mono cam path | never a bare `/dev/videoN` |
 | `calibration_file` | *(empty)* | OpenCV YAML; without it, intrinsics are a FOV guess |
 | `stream_port` | `8080` | `0` disables the MJPEG stream |
 | `show_window` | `false` | needs `ssh -X`; prefer the stream |
@@ -149,10 +157,88 @@ so `aruco_pose_node` prints its `FINAL:` detection summary for exactly that flig
 | `max_speed` | `0.5` | m/s cap on `/hover/cmd_vel` |
 | `baud` | `921600` | agent serial baud |
 
+### Bench test: can the camera see the marker at all?
+
+Before flying, hold the drone and lift it to hover height. This answers "does detection work,
+and over what height range" on the ground, instead of finding out mid-flight.
+
+```bash
+ros2 run lend aruco_bench_node --ros-args -p marker_size:=0.30
+```
+
+Put the marker on the floor, lift slowly to ~2 m, lower again, then Ctrl-C. It prints:
+
+```
+RESULT: 412/689 frames with a marker (59.8%) over 45 s
+  ID 7: 412 frames, detected from 0.38 m to 1.92 m, longest streak 96 frames (3.2 s),
+         first seen t=4.1s last t=41.8s
+```
+
+Watch it live at `http://localhost:8080/` - the overlay shows each marker's ID and height.
+
+**If nothing is detected**, the dictionary is the usual culprit. This scans every one and
+reports which matched:
+
+```bash
+ros2 run lend aruco_bench_node --ros-args -p try_all_dictionaries:=true
+```
+
+Height comes from the best source available: rangefinder if fused, else EKF, else the
+marker's own solvePnP range - so it works with no FCU at all (it warns and carries on).
+
+Per-detection CSV at `~/aruco_bench/bench_YYYYMMDD_HHMMSS.csv`:
+
+| Group | Columns |
+|---|---|
+| When | `t`, `frame` |
+| What | `marker_id` |
+| Height | `height`, `height_src`, `ekf_alt`, `dist_bottom` |
+| Pose | `marker_x/y/z`, `marker_range`, `yaw_deg` |
+| Framing | `offset_px`, `beneath`, `corner_px` (apparent size - detection margin) |
+
+`corner_px` is the diagnostic for marginal detection: below ~40 px it gets unreliable, so if
+detection dies as you lift, check whether that number is collapsing.
+
+### Flight logs (CSV)
+
+`hover_node` writes one CSV per flight, opened the moment it arms and closed on landing (or
+on abort/Ctrl-C - a partial log after something went wrong is exactly what you want).
+
+Default location `~/flight_logs/hover_YYYYMMDD_HHMMSS.csv`, 10 rows/s.
+
+```bash
+ros2 launch lend hover_detect.launch.py marker_size:=0.30
+ros2 run lend hover_node --ros-args -p log_dir:=~/flights   # elsewhere
+ros2 run lend hover_node --ros-args -p log_csv:=false       # turn it off
+ros2 run lend hover_node --ros-args -p log_rate:=20.0       # finer sampling
+```
+
+25 columns, grouped:
+
+| Group | Columns |
+|---|---|
+| Time / state | `t` (s since arming), `state`, `armed` |
+| Height | `target_alt`, `ekf_alt`, `alt_error`, `dist_bottom`, `dist_bottom_valid` |
+| Drift | `drift` (horizontal distance from arming point), `drift_x`, `drift_y` |
+| Velocity | `speed`, `vx`, `vy`, `vz`, `heading` |
+| Detection | `marker_seen`, `marker_ids`, `marker_x/y/z`, `marker_range` |
+| Detection stats | `detect_frames`, `detect_total`, `detect_rate` |
+
+`ekf_alt` is height above the arming point (rangefinder-referenced, since `cs_rng_hgt` is
+true). `drift` is the hover-quality number - how far it wandered from where it took off.
+A marker pose older than 0.5 s counts as no fix, so `marker_*` goes blank rather than stale.
+
+Quick look at how well it held station:
+
+```bash
+column -s, -t < ~/flight_logs/hover_*.csv | less -S
+awk -F, 'NR>1 && $2=="HOVER" {n++; d+=$8; if($8>m)m=$8} END {printf "mean drift %.3f m, max %.3f m over %d rows\n", d/n, m, n}' ~/flight_logs/hover_*.csv
+```
+
 ### Individual nodes
 
 ```bash
-ros2 run lend hover_node --ros-args -p hover_altitude:=1.0 -p hover_time:=20.0
+ros2 run lend hover_node --ros-args -p hover_altitude:=1.8 -p hover_time:=25.0
 ros2 run lend aruco_pose_node --ros-args -p marker_size:=0.30 -p dictionary:=DICT_5X5_50
 ```
 

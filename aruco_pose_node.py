@@ -235,8 +235,11 @@ class ArucoPoseNode(Node):
     def __init__(self):
         super().__init__('aruco_pose_node')
 
-        # /dev/video0 and video1 are the ZED on this machine; the mono cam is video2.
-        self.declare_parameter('video_device', '/dev/video2')
+        # USB enumeration reorders /dev/videoN between boots - the ZED and the mono
+        # cam have traded places already. by-id is tied to the device identity, so
+        # it always names the mono cam no matter what order they enumerate in.
+        self.declare_parameter(
+            'video_device', '/dev/v4l/by-id/usb-Generic_HD_camera-video-index0')
         self.declare_parameter('dictionary', 'DICT_5X5_50')
         self.declare_parameter('width', 640)
         self.declare_parameter('height', 480)
