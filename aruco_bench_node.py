@@ -69,7 +69,7 @@ class ArucoBenchNode(Node):
         super().__init__('aruco_bench_node')
 
         self.declare_parameter(
-            'video_device', '/dev/v4l/by-id/usb-Generic_HD_camera-video-index0')
+            'video_device', '/dev/v4l/by-id/usb-046d_0823_1469ADD0-video-index0')
         self.declare_parameter('dictionary', 'DICT_5X5_50')
         self.declare_parameter('try_all_dictionaries', False)  # diagnose a wrong dict
         self.declare_parameter('width', 640)

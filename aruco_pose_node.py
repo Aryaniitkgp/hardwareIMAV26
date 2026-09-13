@@ -239,7 +239,7 @@ class ArucoPoseNode(Node):
         # cam have traded places already. by-id is tied to the device identity, so
         # it always names the mono cam no matter what order they enumerate in.
         self.declare_parameter(
-            'video_device', '/dev/v4l/by-id/usb-Generic_HD_camera-video-index0')
+            'video_device', '/dev/v4l/by-id/usb-046d_0823_1469ADD0-video-index0')
         self.declare_parameter('dictionary', 'DICT_5X5_50')
         self.declare_parameter('width', 640)
         self.declare_parameter('height', 480)

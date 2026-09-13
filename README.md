@@ -14,7 +14,7 @@ flipping it back aborts the node's commanding immediately. The RC kill switch al
 | Jetson user@host | `ark-jetson-orin` @ `10.233.222.37` (check with `hostname -I`) |
 | ROS | Jazzy, `px4_msgs` 2.0.1 |
 | FCU link | uXRCE-DDS over `/dev/ttyTHS1` @ 921600 |
-| Mono cam (downward) | `/dev/v4l/by-id/usb-Generic_HD_camera-video-index0` — 640x480 YUYV @ 30 fps |
+| Mono cam (downward) | `/dev/v4l/by-id/usb-046d_0823_1469ADD0-video-index0` — 640x480 YUYV @ 30 fps |
 | ZED stereo | `usb-Technologies__Inc._ZED-video-index0` — **not** the ArUco camera |
 | Workspace | `~/Downloads/cam` (build from here) |
 

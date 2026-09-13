@@ -1,0 +1,8 @@
+source /opt/ros/jazzy/setup.bash
+source ~/Downloads/cam/install/setup.bash
+
+MicroXRCEAgent serial --dev /dev/ttyTHS1 -b 921600
+
+ros2 launch lend precision_land.launch.py
+
+ros2 launch lend precision_land.launch.py pad_hue_tolerance:=40
