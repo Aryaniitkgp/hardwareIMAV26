@@ -91,7 +91,7 @@ class PadDetectorNode(Node):
         self.declare_parameter('flip_180', False)
 
         # The decision circle, as a fraction of the smaller image dimension.
-        self.declare_parameter('circle_radius', 0.40)
+        self.declare_parameter('circle_radius', 0.20)
         # Coverage needed before we call it good.
         self.declare_parameter('coverage_threshold', 0.80)
         # Both polarities must be present - a plain dark floor is not a pad.
@@ -115,6 +115,9 @@ class PadDetectorNode(Node):
         # high, proving it actually took off. Guards against a cold start on the
         # ground reading as "already landing" - see judge().
         self.declare_parameter('cutoff_arm_height', 0.80)
+        # At or below this, a frame the camera likes is enough to commit to
+        # landing - no further detection required.
+        self.declare_parameter('commit_height', 0.35)
         self.declare_parameter('descent_rate', 0.10)      # m/s while descending
         # With no height source at all, refuse to command a landing - the camera
         # cannot tell 25 cm from 2 m on its own.
@@ -192,6 +195,7 @@ class PadDetectorNode(Node):
         self.close_height = float(self.get_parameter('close_height').value)
         self.cutoff_height = float(self.get_parameter('cutoff_height').value)
         self.cutoff_arm_height = float(self.get_parameter('cutoff_arm_height').value)
+        self.commit_height = float(self.get_parameter('commit_height').value)
         self.max_height_seen = 0.0
         self.descent_rate = float(self.get_parameter('descent_rate').value)
         self.require_height = bool(self.get_parameter('require_height').value)
@@ -676,6 +680,21 @@ class PadDetectorNode(Node):
         """
         return (self.now() - self.last_two_tone) < self.two_tone_memory
 
+    def pad_is_good(self, m):
+        """Would this frame pass as pad on its own merits?
+
+        Used by the commit band so "green means land" means exactly what green
+        means everywhere else - not a weaker test applied only when low.
+        """
+        if m['colour_frac'] > self.max_colour_frac:
+            return False
+        if m['spread'] < self.uniform_spread:
+            return (self.recent_two_tone()
+                    and (m['mean_level'] <= self.black_level
+                         or m['mean_level'] >= self.white_level))
+        return (m['contrast'] >= self.min_contrast
+                and m['coverage'] >= self.coverage_threshold)
+
     def judge(self, m, height):
         """Return (ready, status, phase, descent_rate).
 
@@ -703,6 +722,16 @@ class PadDetectorNode(Node):
 
         if m is None:
             return False, 'NO FRAME', phase, 0.0
+
+        # Committed band: this low, a good look at the pad is enough - stop
+        # asking for more and put it down. Gated on the same proof-of-climb as
+        # the hard cutoff below, so sitting on the ground with the pad in view
+        # cannot trigger it.
+        if (height is not None
+                and height <= self.commit_height
+                and self.max_height_seen >= self.cutoff_arm_height
+                and self.pad_is_good(m)):
+            return True, f'LAND (committed, {height * 100:.0f} cm)', 'CUTOFF', 0.0
 
         # Colour in the circle means we are not over the pad. Checked before the
         # geometry tests because a coloured region on one side also drags the

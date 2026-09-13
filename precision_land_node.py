@@ -76,7 +76,7 @@ class PrecisionLandNode(Node):
     def __init__(self):
         super().__init__('precision_land_node')
 
-        self.declare_parameter('takeoff_altitude', 1.5)
+        self.declare_parameter('takeoff_altitude', 1.2)
         self.declare_parameter('settle_time', 1.5)        # s stable before descending
         self.declare_parameter('altitude_tolerance', 0.15)
         self.declare_parameter('descent_rate', 0.10)      # m/s - 10 cm/s
@@ -98,11 +98,8 @@ class PrecisionLandNode(Node):
         # before giving up and descending blind.
         self.declare_parameter('search_enabled', True)
         self.declare_parameter('search_step', 1.0)        # m per leg
-        # How many rings to expand through before giving up. Coverage reaches
-        # search_step * search_rings metres from the takeoff point.
-        self.declare_parameter('search_rings', 2)
-        self.declare_parameter('search_speed', 0.40)      # m/s while searching
-        self.declare_parameter('search_settle', 0.8)      # s to pause and look at each stop
+        self.declare_parameter('search_speed', 0.10)      # m/s while searching
+        self.declare_parameter('search_settle', 2.0)      # s to pause and look at each stop
         self.declare_parameter('search_tolerance', 0.25)  # m, "arrived at waypoint"
         self.declare_parameter('blind_descent_rate', 0.10)  # m/s once blind
         self.declare_parameter('use_nudge', True)
@@ -133,7 +130,6 @@ class PrecisionLandNode(Node):
         self.lost_lock_timeout = float(self.get_parameter('lost_lock_timeout').value)
         self.search_enabled = bool(self.get_parameter('search_enabled').value)
         self.search_step = float(self.get_parameter('search_step').value)
-        self.search_rings = int(self.get_parameter('search_rings').value)
         self.search_speed = float(self.get_parameter('search_speed').value)
         self.search_settle = float(self.get_parameter('search_settle').value)
         self.search_tolerance = float(self.get_parameter('search_tolerance').value)
@@ -491,7 +487,6 @@ class PrecisionLandNode(Node):
         alt = self.ekf_altitude()
         if alt is None:
             return
-        self.setpoint_yaw=self.local_pos.heading
         if abs(alt - self.takeoff_alt) <= self.alt_tol:
             self.get_logger().info(f'Reached {alt:.2f} m. Settling.')
             self.transition(State.SETTLE)
@@ -622,42 +617,23 @@ class PrecisionLandNode(Node):
                          self.setpoint[2])
 
     def build_search_pattern(self):
-        """Expanding box sweep, in the body frame latched at arming.
+        """One forward probe, then home. No lateral sweep.
 
-        The pad's distance is unknown in a real mission, so the pattern must
-        grow until it finds something rather than stop at a tuned box. Each
-        ring is a square lap at radius n * search_step, walked as a lawnmower:
-        out along the forward arm, across, back, across, and out again to the
-        next ring. search_step is the ring SPACING - it is deliberately not a
-        target distance, so no number here encodes where the pad happens to be.
+        Simplified from the expanding ring pattern: go forward search_step,
+        pause there so the detector gets clean frames, then come back to the
+        takeoff point. Detection runs continuously along both legs (see
+        do_search), so the pad is caught in transit, not only at the waypoints.
 
-        Spacing is what guarantees coverage: consecutive rings are one step
-        apart, so any pad wider than search_step must fall inside some leg's
-        camera footprint. Detection runs continuously along every leg (see
-        do_search), not only at the corners, so the pad is caught in transit.
+        Yaw never changes: both legs are pure translations on the heading
+        latched at arming, keeping the camera square to the ground.
 
-        Yaw never changes: every leg is a pure translation on the heading
-        latched at arming, keeping the camera square to the ground throughout.
-
-        Each entry is (dx_forward, dy_right) in metres, absolute from the
-        search origin - not deltas.
+        Entries are (dx_forward, dy_right) in metres, absolute from the search
+        origin - not deltas.
         """
-        step = self.search_step
-        legs = []
-        for ring in range(1, self.search_rings + 1):
-            r = ring * step
-            # Lawnmower lap of this ring: forward arm, sweep right, sweep back
-            # along the rear arm, and return to the centre line ready to expand.
-            legs.extend([
-                (r, 0.0),      # out along the forward arm
-                (r, -r),       # forward-left corner
-                (-r, -r),      # sweep down the left side
-                (-r, r),       # along the rear to the right
-                (r, r),        # up the right side
-                (r, 0.0),      # close the lap on the forward arm
-                (0.0, 0.0),    # back through the origin, then expand
-            ])
-        return legs
+        return [
+            (self.search_step, 0.0),   # forward
+            (0.0, 0.0),                # back to where we started
+        ]
 
     def begin_search(self, why):
         """Start a lawnmower sweep at the current altitude."""

@@ -77,7 +77,7 @@ class PadBenchNode(PadDetectorNode):
 
         # Detection parameters - same names and defaults as the flight node, so
         # whatever you tune here can be passed straight to the real thing.
-        self.declare_parameter('circle_radius', 0.40)
+        self.declare_parameter('circle_radius', 0.20)
         self.declare_parameter('coverage_threshold', 0.80)
         self.declare_parameter('min_black_frac', 0.15)
         self.declare_parameter('min_white_frac', 0.15)
@@ -86,6 +86,7 @@ class PadBenchNode(PadDetectorNode):
         self.declare_parameter('close_height', 0.50)
         self.declare_parameter('cutoff_height', 0.25)
         self.declare_parameter('cutoff_arm_height', 0.80)
+        self.declare_parameter('commit_height', 0.35)
         self.declare_parameter('descent_rate', 0.10)
         self.declare_parameter('require_height', False)   # bench runs without an FCU
         self.declare_parameter('pad_hue', 67)
@@ -132,6 +133,7 @@ class PadBenchNode(PadDetectorNode):
         self.close_height = float(g('close_height').value)
         self.cutoff_height = float(g('cutoff_height').value)
         self.cutoff_arm_height = float(g('cutoff_arm_height').value)
+        self.commit_height = float(g('commit_height').value)
         self.max_height_seen = 0.0
         self.descent_rate = float(g('descent_rate').value)
         self.require_height = bool(g('require_height').value)
@@ -213,7 +215,7 @@ class PadBenchNode(PadDetectorNode):
         required = [
             'circle_radius', 'coverage_threshold', 'min_black_frac',
             'min_white_frac', 'min_contrast', 'close_height', 'cutoff_height',
-            'cutoff_arm_height',
+            'cutoff_arm_height', 'commit_height',
             'descent_rate', 'pad_hue', 'pad_hue_tolerance', 'hue_ignore_below_sat',
             'colour_saturation',
             'max_colour_frac', 'colour_min_value', 'nudge_step', 'void_deadband', 'tone_band_frac',
